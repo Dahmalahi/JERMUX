@@ -13,6 +13,7 @@ public class VirtualFS {
     private boolean jsr75OK   = false;
 
     private Hashtable memFS     = new Hashtable();
+    private Hashtable binaryFiles = new Hashtable();
     private String    homePath  = "/home/user";
     private String    cwd       = "/home/user";
     private Vector    knownDirs = new Vector();
@@ -340,42 +341,85 @@ public class VirtualFS {
         "  END OF REFERENCE — JERMER v1.3\n" +
         "================================================\n";
     }
-
+    // ================================================================
+    // Modified detectJSR75() — Prioritizes TFCard/ (CLDC 1.1 compatible)
+    // ================================================================
     private void detectJSR75() {
         try {
             Class.forName("javax.microedition.io.file.FileConnection");
             Enumeration roots = FileSystemRegistry.listRoots();
+
+            // === PRIORITY 1: Look for TFCard specifically ===
             while (roots.hasMoreElements()) {
-                String root = (String) roots.nextElement();
-                if (!root.startsWith("file:///"))
-                    root = "file:///" + root;
-                FileConnection fc = (FileConnection)
-                    Connector.open(root, Connector.READ);
+                String rootName = (String) roots.nextElement();
+                String root = rootName.startsWith("file:///") 
+                              ? rootName 
+                              : "file:///" + rootName;
+
+                // CLDC 1.1 compatible check for TFCard
+                if (rootName.equalsIgnoreCase("TFCard/") || 
+                    rootName.toLowerCase().indexOf("tfcard") >= 0 ||
+                    root.toLowerCase().indexOf("tfcard") >= 0) {
+
+                    jsr75Root = root;
+                    jsr75OK = true;
+                    System.out.println("VirtualFS: TFCard detected and used as root -> " + root);
+                    createJerMuxStructure();
+                    return;
+                }
+            }
+
+            // === FALLBACK: Use first available root ===
+            roots = FileSystemRegistry.listRoots(); // reset enumeration
+            while (roots.hasMoreElements()) {
+                String rootName = (String) roots.nextElement();
+                String root = rootName.startsWith("file:///") 
+                              ? rootName 
+                              : "file:///" + rootName;
+
+                FileConnection fc = (FileConnection) Connector.open(root, Connector.READ);
                 if (fc.exists()) {
                     jsr75Root = root;
                     fc.close();
                     jsr75OK = true;
-                    mkdirJSR75(jsr75Root + "JerMux/");
-                    mkdirJSR75(jsr75Root + "JerMux/bin/");
-                    mkdirJSR75(jsr75Root + "JerMux/lib/");
-                    mkdirJSR75(jsr75Root + "JerMux/res/");
-                    mkdirJSR75(jsr75Root + "JerMux/res/icons/");
-                    mkdirJSR75(jsr75Root + "JerMux/src/");
-                    mkdirJSR75(jsr75Root + "JerMux/home/");
-                    mkdirJSR75(jsr75Root + "JerMux/home/user/");
-                    mkdirJSR75(jsr75Root + "JerMux/var/");
-                    mkdirJSR75(jsr75Root + "JerMux/tmp/");
-                    mkdirJSR75(jsr75Root + "JerMux/opt/");
-                    mkdirJSR75(jsr75Root + "JerMux/etc/");
-                    break;
+                    System.out.println("VirtualFS: Using fallback root -> " + root);
+                    createJerMuxStructure();
+                    return;
                 }
                 fc.close();
             }
+
         } catch (Exception e) {
             jsr75OK = false;
+            System.out.println("VirtualFS: JSR-75 not available - " + e.getMessage());
         }
     }
 
+    // ================================================================
+    // Helper: Create JerMux folder structure under the chosen root
+    // ================================================================
+    private void createJerMuxStructure() {
+        if (!jsr75OK || jsr75Root == null) return;
+
+        String base = jsr75Root.endsWith("/") 
+                      ? jsr75Root + "JerMux/" 
+                      : jsr75Root + "/JerMux/";
+
+        mkdirJSR75(base);
+        mkdirJSR75(base + "bin/");
+        mkdirJSR75(base + "lib/");
+        mkdirJSR75(base + "res/");
+        mkdirJSR75(base + "res/icons/");
+        mkdirJSR75(base + "src/");
+        mkdirJSR75(base + "home/");
+        mkdirJSR75(base + "home/user/");
+        mkdirJSR75(base + "var/");
+        mkdirJSR75(base + "tmp/");
+        mkdirJSR75(base + "opt/");
+        mkdirJSR75(base + "etc/");
+        
+        System.out.println("VirtualFS: JerMux folder structure created under " + base);
+    }
     private void mkdirJSR75(String url) {
         FileConnection fc = null;
         try {
@@ -1085,4 +1129,76 @@ public class VirtualFS {
 
     public String getRoot()              { return jsr75Root != null ? jsr75Root + "JerMux" : "/"; }
     public boolean isJSR75Available()   { return jsr75OK; }
+
+    /**
+     * Read a file's bytes (for binary/pkg files).
+     * Falls back to reading as UTF-8 string and converting.
+     */
+        /**
+     * Read a file as raw bytes (for binary files like images, .pkg, etc.)
+     * Falls back gracefully to text → bytes conversion.
+     */
+    public byte[] readBinaryFile(String path) {
+        // First check memory (if we ever store binary directly)
+        Object mem = memFS.get(path);
+        if (mem instanceof byte[]) {
+            return (byte[]) mem;
+        }
+
+        // Try reading as text and convert to bytes
+        String text = readFile(path);
+        if (text != null) {
+            try {
+                return text.getBytes("UTF-8");
+            } catch (Exception e) {
+                return text.getBytes();   // fallback
+            }
+        }
+
+        // Final fallback: try JSR-75 directly for binary files
+        if (jsr75OK) {
+            FileConnection fc = null;
+            try {
+                fc = (FileConnection) Connector.open(toJSR75(path), Connector.READ);
+                if (fc.exists() && !fc.isDirectory()) {
+                    InputStream is = fc.openInputStream();
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    byte[] buf = new byte[1024];
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        baos.write(buf, 0, n);
+                    }
+                    is.close();
+                    return baos.toByteArray();
+                }
+            } catch (Exception e) {
+            } finally {
+                if (fc != null) try { fc.close(); } catch (Exception ignored) {}
+            }
+        }
+
+        return null; // not found
+    }
+    /**
+     * Set a JSR-75 root path override (chosen at install time).
+     * If the path is accessible, VirtualFS will use it for
+     * persistent storage alongside RMS.
+     */
+    public void setJSR75Root(String rootPath) {
+        if (rootPath == null) return;
+        // Attempt to verify the path exists via JSR-75
+        try {
+            Class.forName("javax.microedition.io.file.FileConnection");
+            javax.microedition.io.file.FileConnection fc =
+                (javax.microedition.io.file.FileConnection)
+                javax.microedition.io.Connector.open(rootPath,
+                    javax.microedition.io.Connector.READ_WRITE);
+            if (!fc.exists()) fc.mkdir();
+            fc.close();
+            jsr75Root  = rootPath;
+            jsr75OK    = true;
+        } catch (Exception e) {
+            // JSR-75 not available or path invalid — silently ignore
+        }
+    }
 }

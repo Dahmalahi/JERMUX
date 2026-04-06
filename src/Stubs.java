@@ -94,24 +94,66 @@ class AITerminal {
 
     private String ask(String question) {
         try {
-            String url = proxy + "https://jermux.free.nf/ai/?q=" + urlEncode(question);
+            // v1.4: proxy IS the full endpoint:
+            //   http://api-dl-j2meuploader.ndukadavid70.workers.dev/api/ai/chatgpt?text=
+            // Just append URL-encoded question directly.
+            String url = proxy + urlEncode(question);
             HttpConnection conn = (HttpConnection) Connector.open(url);
             conn.setRequestMethod(HttpConnection.GET);
+            conn.setRequestProperty("User-Agent", "JerMux/1.4");
             int code = conn.getResponseCode();
             if (code == 200) {
                 InputStream in = conn.openInputStream();
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                byte[] buf = new byte[256]; int n;
+                byte[] buf = new byte[512]; int n;
                 while ((n = in.read(buf)) != -1) baos.write(buf, 0, n);
                 in.close(); conn.close();
                 history.addElement("Q: " + question);
                 String resp = new String(baos.toByteArray(), "UTF-8").trim();
+                // Try to extract "response" field if JSON returned
+                resp = extractAIResponse(resp);
                 history.addElement("A: " + resp);
                 return resp;
             }
             conn.close();
         } catch (Exception e) { /* fall through */ }
-        return "(AI unavailable: " + question + ")";
+        return "(AI unavailable: check network)";
+    }
+
+    /**
+     * Lightweight JSON field extractor for the AI response.
+     * Handles: {"response":"..."}  or  {"text":"..."}  or raw text.
+     */
+    private String extractAIResponse(String raw) {
+        if (raw == null || raw.length() == 0) return "(empty)";
+        // Try "response" key
+        String r = jsonStr(raw, "response");
+        if (r != null) return r;
+        // Try "text" key
+        r = jsonStr(raw, "text");
+        if (r != null) return r;
+        // Try "answer" key
+        r = jsonStr(raw, "answer");
+        if (r != null) return r;
+        // Return raw if not JSON or no known key
+        return raw.length() > 500 ? raw.substring(0, 500) + "..." : raw;
+    }
+
+    private String jsonStr(String json, String key) {
+        String search = "\"" + key + "\"";
+        int idx = json.indexOf(search);
+        if (idx < 0) return null;
+        int colon = json.indexOf(':', idx + search.length());
+        if (colon < 0) return null;
+        int q1 = json.indexOf('"', colon + 1);
+        if (q1 < 0) return null;
+        int q2 = q1 + 1;
+        while (q2 < json.length()) {
+            if (json.charAt(q2) == '"' && json.charAt(q2-1) != '\\') break;
+            q2++;
+        }
+        if (q2 >= json.length()) return null;
+        return json.substring(q1 + 1, q2);
     }
 
     public void   reset()      { history.removeAllElements(); }

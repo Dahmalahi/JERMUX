@@ -4,7 +4,7 @@ import java.io.*;
 import java.util.*;
 
 /**
- * PackageManager v1.3
+ * PackageManager v1.4
  * - Reads repo.json format with "packages" array
  * - .jerm files saved to /home/user/ AND compiled to /bin/
  * - Direct URL from repo JSON
@@ -450,6 +450,82 @@ public class PackageManager {
         return null;
     }
 
+
+    // ================================================================
+    // Offline Install — pkg off install <file.pkg>
+    // ================================================================
+
+    /**
+     * Install a .pkg file that already exists in VirtualFS.
+     * pkgBytes = raw bytes of the .pkg (ZIP) file.
+     * sourcePath = VFS path for logging only.
+     */
+    public void installOffline(byte[] pkgBytes, String sourcePath) {
+        log("pkg off: reading " + sourcePath);
+        try {
+            if (pkgBytes == null || pkgBytes.length == 0) {
+                log("pkg off: ERR empty file"); return;
+            }
+
+            // Parse ZIP
+            log("pkg off: parsing zip (" + pkgBytes.length + " bytes)");
+            ZipParser zip = new ZipParser(pkgBytes);
+            Hashtable entries = zip.parse();
+            if (entries == null || entries.size() == 0) {
+                log("pkg off: ERR no files in zip"); return;
+            }
+            log("pkg off: " + entries.size() + " entries found");
+
+            // Read package.meta
+            byte[] metaBytes = findMeta(entries);
+            PackageMeta meta;
+            if (metaBytes == null) {
+                log("pkg off: WARN no package.meta, using defaults");
+                meta = new PackageMeta();
+                meta.pkgName = basename(sourcePath);
+                meta.pkgName = JerMux.replaceStr(meta.pkgName, ".pkg", "");
+                meta.version = "1.0";
+            } else {
+                String metaText = new String(metaBytes, "UTF-8");
+                meta = parseMeta(metaText);
+                log("pkg off: Package  = " + meta.pkgName);
+                log("pkg off: Version  = " + meta.version);
+                log("pkg off: JERMER   = " + meta.jermerVersion);
+                log("pkg off: Canvas   = " + meta.requiresCanvas);
+            }
+
+            // Compatibility check
+            if (!checkJermerCompat(meta.jermerVersion)) {
+                log("pkg off: ERR requires JERMER " + meta.jermerVersion
+                    + " but current is 1.4");
+                return;
+            }
+
+            // Install files
+            installFiles(entries, meta, meta.pkgName);
+
+            // Register in RMS
+            String record = meta.pkgName + "="
+                + meta.version + "|"
+                + meta.jermerVersion + "|"
+                + (meta.requiresCanvas ? "1" : "0") + "|"
+                + (meta.author  != null ? meta.author  : "") + "|"
+                + (meta.section != null ? meta.section : "");
+            try {
+                byte[] data = record.getBytes("UTF-8");
+                rsPkgs.addRecord(data, 0, data.length);
+            } catch (Exception e) {
+                log("pkg off: WARN RMS error: " + e.getMessage());
+            }
+
+            log("pkg off: OK installed " + meta.pkgName + " v" + meta.version);
+            log("  Run: run " + meta.pkgName);
+
+        } catch (Exception e) {
+            log("pkg off: ERR " + e.getMessage());
+        }
+    }
+
     // ================================================================
     // Remove
     // ================================================================
@@ -812,7 +888,7 @@ public class PackageManager {
         if (filesBuf != null) m.files = filesBuf.toString();
         if (m.pkgName       == null) m.pkgName       = "unknown";
         if (m.version       == null) m.version       = "1.0";
-        if (m.jermerVersion == null) m.jermerVersion = "1.2"; // default for old packages
+        if (m.jermerVersion == null) m.jermerVersion = "1.2"; // default for old pkgs
         return m;
     }
 
@@ -828,8 +904,8 @@ public class PackageManager {
             String[] req = JerMux.split(required, '.');
             int reqMaj = Integer.parseInt(req[0]);
             int reqMin = req.length > 1 ? Integer.parseInt(req[1]) : 0;
-            // Current: 1.3
-            int curMaj = 1, curMin = 3;
+            // Current: 1.4
+            int curMaj = 1, curMin = 4;
             return (curMaj > reqMaj) ||
                    (curMaj == reqMaj && curMin >= reqMin);
         } catch (Exception e) { return true; }

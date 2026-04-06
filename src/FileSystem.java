@@ -8,18 +8,20 @@ import javax.microedition.io.file.FileSystemRegistry;
 
 /**
  * FileSystem - JSR-75 FileConnection wrapper
+ * Modified for TFCard-specific devices
  *
  * CLDC 1.1 has NO java.lang.reflect - all reflection removed.
  * Uses direct JSR-75 imports and casts.
  *
- * Supported devices: Nokia S40/S60, Sony Ericsson JP7+,
- * Motorola, Samsung SGH, BlackBerry 4.2+, WTK 2.5.2 emulator.
+ * Optimized for devices with file:///TFCard/ root
+ * (common in Chinese feature phones, some Nokia/MTK devices)
  *
  * Build requirement: jsr75.jar in bootclasspath (see build.xml)
  */
 public class FileSystem {
 
     private static FileSystem instance;
+    private static final String TFCARD_ROOT = "file:///TFCard/";
 
     private FileSystem() {}
 
@@ -38,16 +40,31 @@ public class FileSystem {
         }
     }
 
-    /** List all storage roots, returns full file:/// URLs */
+    /** List all storage roots, returns full file:/// URLs - TFCard prioritized */
     public String[] listRoots() {
         try {
             Enumeration e = FileSystemRegistry.listRoots();
             Vector v = new Vector();
+            boolean hasTFCard = false;
+            
             while (e.hasMoreElements()) {
                 String root = (String) e.nextElement();
                 if (!root.startsWith("file:")) root = "file:///" + root;
-                v.addElement(root);
+                
+                // Prioritize TFCard
+                if (root.indexOf("TFCard") >= 0 || root.indexOf("tfcard") >= 0) {
+                    v.insertElementAt(root, 0);
+                    hasTFCard = true;
+                } else {
+                    v.addElement(root);
+                }
             }
+            
+            // If no TFCard found in registry, add it anyway (may still work)
+            if (!hasTFCard) {
+                v.insertElementAt(TFCARD_ROOT, 0);
+            }
+            
             String[] result = new String[v.size()];
             for (int i = 0; i < v.size(); i++) result[i] = (String) v.elementAt(i);
             return result;
@@ -171,14 +188,25 @@ public class FileSystem {
         finally { if (fc!=null) try{fc.close();}catch(Exception e){} }
     }
 
+    /** Get default TFCard root */
+    public static String getTFCardRoot() {
+        return TFCARD_ROOT;
+    }
+
     // ===== STATIC HELPERS =====
 
     private String[] getFallbackRoots() {
         return new String[]{
-            "file:///root1/", "file:///root2/",
-            "file:///Card/",  "file:///SDCard/",
-            "file:///Memory card/", "file:///Phone memory/",
-            "file:///C:/", "file:///E:/", "file:///a/", "file:///b/"
+            "file:///TFCard/",        // Primary target
+            "file:///tfcard/",        // Lowercase variant
+            "file:///SDCard/",        // Common alternative
+            "file:///Memory card/",   // Nokia/Samsung
+            "file:///E:/",            // Nokia E: drive
+            "file:///Card/",          // Generic
+            "file:///Phone memory/",  // Internal storage
+            "file:///C:/",            // Phone C: drive
+            "file:///root1/",         // Generic roots
+            "file:///a/", "file:///b/"
         };
     }
 

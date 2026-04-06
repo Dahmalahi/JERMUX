@@ -1,12 +1,40 @@
 import java.util.*;
 
 /**
- * JermerCompiler v1.3
+ * JermerCompiler v1.4
  * JERMER Language - JER MUX Built-in Scripting
- * DASH ANIMATION V2
  *
- * Backward compatible: opcodes 0-24 = v1.2
- * New opcodes 25-81 = v1.3
+ * Backward compatible: opcodes 0-81 = v1.3
+ * New opcodes 82-110 = v1.4:
+ *   82  FOR        for i = start to end
+ *   83  NEXT       next i (end of for loop)
+ *   84  WHILE      while <condition>
+ *   85  ENDWHILE   endwhile
+ *   86  FUNC       func name [params...]
+ *   87  ENDFUNC    endfunc
+ *   88  FUNCRETURN return val
+ *   89  LETEXPR    let x = expr (supports + - * /)
+ *   90  LOADIMG    loadimg id "file.png"
+ *   91  DRAWSPRITE drawsprite id x y [frame]
+ *   92  ANIM       anim id speed f0 f1 f2...
+ *   93  COLLIDE    collide r id1 id2
+ *   94  PLAYSOUND  playsound "file.wav"
+ *   95  LOOPSOUND  loopsound "file.wav"
+ *   96  STOPSOUND  stopsound
+ *   97  HTTPGET    httpget r "url"
+ *   98  HTTPPOST   httppost r "url" "body"
+ *   99  TIMER      timer id ms
+ *  100  ONTIMER    ontimer id "label"
+ *  101  SIN        sin r angle   (integer degrees, * 1000)
+ *  102  COS        cos r angle
+ *  103  ATAN2      atan2 r y x
+ *  104  TRACE      trace "msg"
+ *  105  SAVEGAME   savegame "slot"
+ *  106  LOADGAME   loadgame "slot"
+ *  107  IFGT       ifgt v1 v2 label  (shorthand)
+ *  108  IFLT       iflt v1 v2 label
+ *  109  IFEQ       ifeq v1 v2 label
+ *  110  IFNE       ifne v1 v2 label
  */
 public class JermerCompiler {
 
@@ -110,8 +138,45 @@ public class JermerCompiler {
     private static final int OP_FEXISTS = 80;
     private static final int OP_FSIZE   = 81;
 
+    // ---- Opcodes v1.4 Control Flow (82-89) -------------------
+    private static final int OP_FOR        = 82;
+    private static final int OP_NEXT       = 83;
+    private static final int OP_WHILE      = 84;
+    private static final int OP_ENDWHILE   = 85;
+    private static final int OP_FUNC       = 86;
+    private static final int OP_ENDFUNC    = 87;
+    private static final int OP_FUNCRETURN = 88;
+    private static final int OP_LETEXPR    = 89;
+
+    // ---- Opcodes v1.4 Graphics/Sound (90-96) -----------------
+    private static final int OP_LOADIMG    = 90;
+    private static final int OP_DRAWSPRITE = 91;
+    private static final int OP_ANIM       = 92;
+    private static final int OP_COLLIDE    = 93;
+    private static final int OP_PLAYSOUND  = 94;
+    private static final int OP_LOOPSOUND  = 95;
+    private static final int OP_STOPSOUND  = 96;
+
+    // ---- Opcodes v1.4 Network (97-98) -----------------------
+    private static final int OP_HTTPGET  = 97;
+    private static final int OP_HTTPPOST = 98;
+
+    // ---- Opcodes v1.4 Misc (99-110) -------------------------
+    private static final int OP_TIMER    = 99;
+    private static final int OP_ONTIMER  = 100;
+    private static final int OP_SIN      = 101;
+    private static final int OP_COS      = 102;
+    private static final int OP_ATAN2    = 103;
+    private static final int OP_TRACE    = 104;
+    private static final int OP_SAVEGAME = 105;
+    private static final int OP_LOADGAME = 106;
+    private static final int OP_IFGT     = 107;
+    private static final int OP_IFLT     = 108;
+    private static final int OP_IFEQ     = 109;
+    private static final int OP_IFNE     = 110;
+
     // ---- Constants -------------------------------------------
-    private static final int MAX_STEPS = 100000;
+    private static final int MAX_STEPS = 250000; // v1.4: increased for games
 
     // ---- State -----------------------------------------------
     private byte[]      lastBytecode;
@@ -1079,11 +1144,394 @@ public class JermerCompiler {
                     break;
                 }
 
+                // ==========================================
+                // v1.4 Control Flow
+                // ==========================================
+
+                case OP_LETEXPR: {
+                    // a=varname  b=expression string
+                    // Supports: val, val op val (+ - * /)
+                    String expr = in.b;
+                    // Try to evaluate simple binary expr
+                    int result = evalExpr(expr, vars);
+                    vars.put(in.a, String.valueOf(result));
+                    break;
+                }
+
+                case OP_FOR: {
+                    // a="varname start end"  b=loop-end-ip placeholder
+                    // At runtime: push loop state onto forStack
+                    // We encode: a = "var start end"
+                    String[] p = JerMux.split(in.a, ' ');
+                    if (p.length < 3) break;
+                    String varName = p[0];
+                    int start = parseInt(p[1], vars);
+                    int end   = parseInt(p[2], vars);
+                    vars.put(varName, String.valueOf(start));
+                    // Push (var, end, ip+1 = body start) onto for stack
+                    // stored in callStack as ForState marker
+                    stack.addElement("FOR:" + varName + ":" + end + ":" + (ip + 1));
+                    // Find matching NEXT to know where to loop back
+                    // (stored in in.b as the ip of the NEXT instruction)
+                    break;
+                }
+
+                case OP_NEXT: {
+                    // a = varname
+                    // Find FOR frame on stack
+                    String varName = in.a;
+                    // Search stack top-down for FOR:<varName>
+                    int forIdx = -1;
+                    for (int si = stack.size() - 1; si >= 0; si--) {
+                        Object se = stack.elementAt(si);
+                        if (se instanceof String) {
+                            String ss = (String) se;
+                            if (ss.startsWith("FOR:" + varName + ":")) {
+                                forIdx = si; break;
+                            }
+                        }
+                    }
+                    if (forIdx < 0) break; // no matching for
+                    String frame = (String) stack.elementAt(forIdx);
+                    String[] fp = JerMux.split(frame.substring(4), ':');
+                    // fp[0]=var, fp[1]=end, fp[2]=body_start_ip
+                    int end      = parseInt(fp[1], vars);
+                    int bodyIp   = Integer.parseInt(fp[2]);
+                    int cur      = getIntVar(varName, vars);
+                    cur++;
+                    vars.put(varName, String.valueOf(cur));
+                    if (cur <= end) {
+                        ip = bodyIp;
+                        continue;
+                    } else {
+                        stack.removeElementAt(forIdx);
+                    }
+                    break;
+                }
+
+                case OP_WHILE: {
+                    // a=condition  b=while-ip (self)
+                    // Push while ip onto stack so ENDWHILE can jump back
+                    stack.addElement("WHILE:" + ip);
+                    if (!evalCondition(in.a, vars)) {
+                        // Skip to matching ENDWHILE
+                        // We store end ip in in.b (set by compiler)
+                        int endIp = parseInt(in.b, vars);
+                        if (endIp > ip) {
+                            ip = endIp + 1;
+                            // Pop the WHILE frame we just pushed
+                            for (int si = stack.size()-1; si >= 0; si--) {
+                                Object se = stack.elementAt(si);
+                                if (se instanceof String && ((String)se).startsWith("WHILE:"+ip)) {
+                                    stack.removeElementAt(si); break;
+                                }
+                            }
+                            // Clean up: find and remove WHILE:<old_ip>
+                            for (int si = stack.size()-1; si >= 0; si--) {
+                                Object se = stack.elementAt(si);
+                                if (se instanceof String) {
+                                    String ss = (String)se;
+                                    if (ss.startsWith("WHILE:")) {
+                                        int whileIp = Integer.parseInt(ss.substring(6));
+                                        if (whileIp == ip - 1) {
+                                            stack.removeElementAt(si); break;
+                                        }
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    break;
+                }
+
+                case OP_ENDWHILE: {
+                    // Find top-most WHILE on stack and jump back to it
+                    for (int si = stack.size() - 1; si >= 0; si--) {
+                        Object se = stack.elementAt(si);
+                        if (se instanceof String) {
+                            String ss = (String)se;
+                            if (ss.startsWith("WHILE:")) {
+                                int whileIp = Integer.parseInt(ss.substring(6));
+                                // Re-evaluate: jump back to WHILE instruction
+                                ip = whileIp;
+                                stack.removeElementAt(si);
+                                continue;
+                            }
+                        }
+                    }
+                    break;
+                }
+
+                case OP_FUNC: {
+                    // a=funcname b=param list (space-sep)
+                    // At runtime, skip over function body (jump to ENDFUNC)
+                    // in.b holds the ip of matching ENDFUNC
+                    int endFuncIp = parseInt(in.b, vars);
+                    if (endFuncIp > 0) {
+                        ip = endFuncIp + 1;
+                        continue;
+                    }
+                    break;
+                }
+
+                case OP_ENDFUNC: {
+                    // Return if called
+                    if (callStack.size() > 0) {
+                        int ret = ((Integer)callStack.elementAt(callStack.size()-1)).intValue();
+                        callStack.removeElementAt(callStack.size()-1);
+                        ip = ret;
+                        continue;
+                    }
+                    break;
+                }
+
+                case OP_FUNCRETURN: {
+                    // a=value to push as return value
+                    if (in.a.length() > 0)
+                        stack.addElement(resolveStr(in.a, vars));
+                    if (callStack.size() > 0) {
+                        int ret = ((Integer)callStack.elementAt(callStack.size()-1)).intValue();
+                        callStack.removeElementAt(callStack.size()-1);
+                        ip = ret;
+                        continue;
+                    }
+                    break;
+                }
+
+                // ==========================================
+                // v1.4 Shorthand conditionals
+                // ==========================================
+
+                case OP_IFGT: {
+                    // a="v1 v2" b=label
+                    String[] p = JerMux.split(in.a, ' ');
+                    if (p.length >= 2) {
+                        int lhs = parseInt(p[0], vars);
+                        int rhs = parseInt(p[1], vars);
+                        if (lhs > rhs) {
+                            Integer idx = (Integer)labels.get(in.b);
+                            if (idx != null) { ip = idx.intValue(); continue; }
+                        }
+                    }
+                    break;
+                }
+
+                case OP_IFLT: {
+                    String[] p = JerMux.split(in.a, ' ');
+                    if (p.length >= 2) {
+                        int lhs = parseInt(p[0], vars);
+                        int rhs = parseInt(p[1], vars);
+                        if (lhs < rhs) {
+                            Integer idx = (Integer)labels.get(in.b);
+                            if (idx != null) { ip = idx.intValue(); continue; }
+                        }
+                    }
+                    break;
+                }
+
+                case OP_IFEQ: {
+                    String[] p = JerMux.split(in.a, ' ');
+                    if (p.length >= 2) {
+                        String l = getVar(p[0], vars);
+                        String r = resolveStr(p[1], vars);
+                        if (l.equals(r)) {
+                            Integer idx = (Integer)labels.get(in.b);
+                            if (idx != null) { ip = idx.intValue(); continue; }
+                        }
+                    }
+                    break;
+                }
+
+                case OP_IFNE: {
+                    String[] p = JerMux.split(in.a, ' ');
+                    if (p.length >= 2) {
+                        String l = getVar(p[0], vars);
+                        String r = resolveStr(p[1], vars);
+                        if (!l.equals(r)) {
+                            Integer idx = (Integer)labels.get(in.b);
+                            if (idx != null) { ip = idx.intValue(); continue; }
+                        }
+                    }
+                    break;
+                }
+
+                // ==========================================
+                // v1.4 Graphics (stubs — require canvas)
+                // ==========================================
+
+                case OP_LOADIMG: {
+                    // a=id  b=filename  — stub, image table not impl in base
+                    out.append("[loadimg " + in.a + " " + in.b + " - canvas required]\n");
+                    break;
+                }
+
+                case OP_DRAWSPRITE: {
+                    // a="id x y [frame]"  b=""
+                    if (canvasRef == null) break;
+                    // In base impl, draw a placeholder rect for the sprite
+                    String[] p = JerMux.split(in.a, ' ');
+                    int sx = p.length > 1 ? parseInt(p[1], vars) : 0;
+                    int sy = p.length > 2 ? parseInt(p[2], vars) : 0;
+                    canvasRef.fillRectC(sx, sy, 16, 16); // 16x16 placeholder
+                    break;
+                }
+
+                case OP_ANIM:
+                    // Stub — animation frame tracking in canvas
+                    break;
+
+                case OP_COLLIDE: {
+                    // a=result  b="id1 id2" — simple AABB stub
+                    vars.put(in.a, "0"); // always no-collision in base
+                    break;
+                }
+
+                case OP_PLAYSOUND:
+                case OP_LOOPSOUND:
+                    // Sound stub — log attempt, no actual audio
+                    out.append("[sound: " + resolveStr(in.a, vars) + "]\n");
+                    break;
+
+                case OP_STOPSOUND:
+                    break;
+
+                // ==========================================
+                // v1.4 Network
+                // ==========================================
+
+                case OP_HTTPGET: {
+                    // a=result  b=url
+                    if (vfs == null) { vars.put(in.a, ""); break; }
+                    try {
+                        String url = resolveStr(in.b, vars);
+                        // Use proxy if relative
+                        if (!url.startsWith("http")) url = JerMux.BASE_URL + url;
+                        String resp = httpGetStr(url);
+                        vars.put(in.a, resp);
+                    } catch (Exception e) {
+                        vars.put(in.a, "ERR:" + e.getMessage());
+                    }
+                    break;
+                }
+
+                case OP_HTTPPOST: {
+                    // a=result  b="url body"
+                    vars.put(in.a, "ERR:httppost not impl");
+                    break;
+                }
+
+                // ==========================================
+                // v1.4 Timer (stubs — J2ME single thread)
+                // ==========================================
+
+                case OP_TIMER:
+                    // a=id  b=ms  — store in vars as __timer_<id>=<ms>
+                    vars.put("__timer_" + in.a,
+                        String.valueOf(System.currentTimeMillis() + parseInt(in.b, vars)));
+                    break;
+
+                case OP_ONTIMER: {
+                    // a=id  b=label — check if timer expired, jump if so
+                    String timerKey = "__timer_" + in.a;
+                    String tsStr = (String)vars.get(timerKey);
+                    if (tsStr != null) {
+                        long exp = Long.parseLong(tsStr);
+                        if (System.currentTimeMillis() >= exp) {
+                            vars.remove(timerKey);
+                            Integer idx = (Integer)labels.get(in.b);
+                            if (idx != null) { ip = idx.intValue(); continue; }
+                        }
+                    }
+                    break;
+                }
+
+                // ==========================================
+                // v1.4 Trig (integer, degrees * 1000)
+                // ==========================================
+
+                case OP_SIN: {
+                    // a=result  b=angle(degrees)
+                    int deg = parseInt(in.b, vars);
+                    int sinVal = sinInt(deg);
+                    vars.put(in.a, String.valueOf(sinVal));
+                    break;
+                }
+
+                case OP_COS: {
+                    int deg = parseInt(in.b, vars);
+                    int cosVal = cosInt(deg);
+                    vars.put(in.a, String.valueOf(cosVal));
+                    break;
+                }
+
+                case OP_ATAN2: {
+                    // a=result  b="y x"
+                    String[] p = JerMux.split(in.b, ' ');
+                    int y = p.length > 0 ? parseInt(p[0], vars) : 0;
+                    int x = p.length > 1 ? parseInt(p[1], vars) : 0;
+                    vars.put(in.a, String.valueOf(atan2Int(y, x)));
+                    break;
+                }
+
+                // ==========================================
+                // v1.4 Debug
+                // ==========================================
+
+                case OP_TRACE:
+                    out.append("[TRACE] ").append(resolveStr(in.a, vars)).append('\n');
+                    break;
+
+                // ==========================================
+                // v1.4 Save/Load Game
+                // ==========================================
+
+                case OP_SAVEGAME: {
+                    // a=slot  b=not used
+                    // Save all current vars to VFS /save/<slot>.sav
+                    if (vfs == null) break;
+                    String slot  = resolveStr(in.a, vars);
+                    String sPath = "/save/" + slot + ".sav";
+                    vfs.createDir("/save");
+                    StringBuffer saveBuf = new StringBuffer();
+                    Enumeration vkeys = vars.keys();
+                    while (vkeys.hasMoreElements()) {
+                        String k = (String)vkeys.nextElement();
+                        if (!k.startsWith("__"))
+                            saveBuf.append(k).append("=")
+                                   .append(vars.get(k)).append("\n");
+                    }
+                    vfs.writeFile(sPath, saveBuf.toString());
+                    vfs.saveToRMS();
+                    out.append("[saved: " + sPath + "]\n");
+                    break;
+                }
+
+                case OP_LOADGAME: {
+                    // a=slot
+                    if (vfs == null) break;
+                    String slot  = resolveStr(in.a, vars);
+                    String sPath = "/save/" + slot + ".sav";
+                    String data  = vfs.readFile(sPath);
+                    if (data != null) {
+                        String[] lines = JerMux.split(data, '\n');
+                        for (int li = 0; li < lines.length; li++) {
+                            int eq = lines[li].indexOf('=');
+                            if (eq > 0) {
+                                vars.put(lines[li].substring(0, eq),
+                                         lines[li].substring(eq + 1));
+                            }
+                        }
+                        out.append("[loaded: " + sPath + "]\n");
+                    } else {
+                        out.append("[no save: " + sPath + "]\n");
+                    }
+                    break;
+                }
+
                 default:
                     throw new Exception(
-                        "Unknown opcode: "
-                        + in.op
-                        + " at ip=" + ip);
+                        "Unknown opcode: " + in.op + " at ip=" + ip);
             }
             ip++;
         }
@@ -1726,6 +2174,188 @@ public class JermerCompiler {
                     req(tok,1,li,kw),
                     req(tok,2,li,kw)));
 
+            // ---- v1.4 Control flow ------------------
+
+            else if (kw.equals("for")) {
+                // for <var> <start> <end>
+                if (tok.length < 4)
+                    throw new Exception("L"+(li+1)+": for <var> <start> <end>");
+                ins.addElement(new Instruction(
+                    OP_FOR, tok[1]+" "+tok[2]+" "+tok[3], "0"));
+            }
+
+            else if (kw.equals("next"))
+                ins.addElement(new Instruction(
+                    OP_NEXT, tok.length > 1 ? tok[1] : "", ""));
+
+            else if (kw.equals("while")) {
+                // while <v1> <op> <v2>
+                if (tok.length < 4)
+                    throw new Exception("L"+(li+1)+": while <v1> <op> <v2>");
+                ins.addElement(new Instruction(
+                    OP_WHILE, tok[1]+" "+tok[2]+" "+tok[3], "0"));
+            }
+
+            else if (kw.equals("endwhile"))
+                ins.addElement(new Instruction(OP_ENDWHILE, "", ""));
+
+            else if (kw.equals("func")) {
+                // func <name> [params...]
+                String fname = tok.length > 1 ? tok[1] : "?";
+                StringBuffer params = new StringBuffer();
+                for (int ti = 2; ti < tok.length; ti++) {
+                    if (ti > 2) params.append(' ');
+                    params.append(tok[ti]);
+                }
+                ins.addElement(new Instruction(
+                    OP_FUNC, fname, params.toString()));
+            }
+
+            else if (kw.equals("endfunc"))
+                ins.addElement(new Instruction(OP_ENDFUNC, "", ""));
+
+            else if (kw.equals("return")) {
+                String retVal = tok.length > 1 ? tok[1] : "";
+                ins.addElement(new Instruction(OP_FUNCRETURN, retVal, ""));
+            }
+
+            else if (kw.equals("let") && tok.length >= 4 && tok[2].equals("=")) {
+                // let x = expr  (v1.4: supports + - * / between vars/literals)
+                // Collect everything after "="
+                StringBuffer expr = new StringBuffer();
+                for (int ti = 3; ti < tok.length; ti++) {
+                    if (ti > 3) expr.append(' ');
+                    expr.append(tok[ti]);
+                }
+                ins.addElement(new Instruction(OP_LETEXPR, tok[1], expr.toString()));
+            }
+
+            // ---- v1.4 shorthand conditionals --------
+            else if (kw.equals("ifgt"))
+                ins.addElement(new Instruction(
+                    OP_IFGT,
+                    req(tok,1,li,kw)+" "+req(tok,2,li,kw),
+                    req(tok,3,li,kw)));
+
+            else if (kw.equals("iflt"))
+                ins.addElement(new Instruction(
+                    OP_IFLT,
+                    req(tok,1,li,kw)+" "+req(tok,2,li,kw),
+                    req(tok,3,li,kw)));
+
+            else if (kw.equals("ifeq"))
+                ins.addElement(new Instruction(
+                    OP_IFEQ,
+                    req(tok,1,li,kw)+" "+req(tok,2,li,kw),
+                    req(tok,3,li,kw)));
+
+            else if (kw.equals("ifne"))
+                ins.addElement(new Instruction(
+                    OP_IFNE,
+                    req(tok,1,li,kw)+" "+req(tok,2,li,kw),
+                    req(tok,3,li,kw)));
+
+            // ---- v1.4 Graphics ----------------------
+
+            else if (kw.equals("loadimg"))
+                ins.addElement(new Instruction(
+                    OP_LOADIMG,
+                    req(tok,1,li,kw),
+                    arg(tok,2)));
+
+            else if (kw.equals("drawsprite")) {
+                // drawsprite id x y [frame]
+                StringBuffer sb14 = new StringBuffer();
+                for (int ti = 1; ti < tok.length; ti++) {
+                    if (ti > 1) sb14.append(' ');
+                    sb14.append(tok[ti]);
+                }
+                ins.addElement(new Instruction(OP_DRAWSPRITE, sb14.toString(), ""));
+            }
+
+            else if (kw.equals("anim")) {
+                StringBuffer sb14 = new StringBuffer();
+                for (int ti = 1; ti < tok.length; ti++) {
+                    if (ti > 1) sb14.append(' ');
+                    sb14.append(tok[ti]);
+                }
+                ins.addElement(new Instruction(OP_ANIM, sb14.toString(), ""));
+            }
+
+            else if (kw.equals("collide"))
+                ins.addElement(new Instruction(
+                    OP_COLLIDE,
+                    req(tok,1,li,kw),
+                    req(tok,2,li,kw)+" "+(tok.length>3?tok[3]:"")));
+
+            else if (kw.equals("playsound"))
+                ins.addElement(new Instruction(
+                    OP_PLAYSOUND, arg(tok,1), ""));
+
+            else if (kw.equals("loopsound"))
+                ins.addElement(new Instruction(
+                    OP_LOOPSOUND, arg(tok,1), ""));
+
+            else if (kw.equals("stopsound"))
+                ins.addElement(new Instruction(OP_STOPSOUND, "", ""));
+
+            // ---- v1.4 Network -----------------------
+
+            else if (kw.equals("httpget"))
+                ins.addElement(new Instruction(
+                    OP_HTTPGET,
+                    req(tok,1,li,kw),
+                    arg(tok,2)));
+
+            else if (kw.equals("httppost")) {
+                StringBuffer sb14 = new StringBuffer();
+                for (int ti = 2; ti < tok.length; ti++) {
+                    if (ti > 2) sb14.append(' ');
+                    sb14.append(tok[ti]);
+                }
+                ins.addElement(new Instruction(
+                    OP_HTTPPOST, req(tok,1,li,kw), sb14.toString()));
+            }
+
+            // ---- v1.4 Misc --------------------------
+
+            else if (kw.equals("timer"))
+                ins.addElement(new Instruction(
+                    OP_TIMER,
+                    req(tok,1,li,kw),
+                    req(tok,2,li,kw)));
+
+            else if (kw.equals("ontimer"))
+                ins.addElement(new Instruction(
+                    OP_ONTIMER,
+                    req(tok,1,li,kw),
+                    req(tok,2,li,kw)));
+
+            else if (kw.equals("sin"))
+                ins.addElement(new Instruction(
+                    OP_SIN, req(tok,1,li,kw), req(tok,2,li,kw)));
+
+            else if (kw.equals("cos"))
+                ins.addElement(new Instruction(
+                    OP_COS, req(tok,1,li,kw), req(tok,2,li,kw)));
+
+            else if (kw.equals("atan2"))
+                ins.addElement(new Instruction(
+                    OP_ATAN2, req(tok,1,li,kw),
+                    req(tok,2,li,kw)+" "+req(tok,3,li,kw)));
+
+            else if (kw.equals("trace"))
+                ins.addElement(new Instruction(
+                    OP_TRACE, arg(tok,1), ""));
+
+            else if (kw.equals("savegame"))
+                ins.addElement(new Instruction(
+                    OP_SAVEGAME, arg(tok,1), ""));
+
+            else if (kw.equals("loadgame"))
+                ins.addElement(new Instruction(
+                    OP_LOADGAME, arg(tok,1), ""));
+
             else
                 throw new Exception(
                     "L"+(li+1)
@@ -1876,6 +2506,139 @@ public class JermerCompiler {
             && s.length() >= 2)
             return s.substring(1, s.length()-1);
         return s;
+    }
+
+    // ==========================================================
+    // v1.4 Helpers
+    // ==========================================================
+
+    /**
+     * Evaluate a simple expression: operands separated by + - * /
+     * Supports variables and literals. Left-to-right evaluation.
+     * e.g.: "x + 5 * 2"  or  ""hello" + world"
+     */
+    private int evalExpr(String expr, Hashtable vars) {
+        if (expr == null || expr.length() == 0) return 0;
+        expr = expr.trim();
+
+        // Try plain integer
+        try { return Integer.parseInt(expr); } catch (Exception e) {}
+
+        // Try plain variable
+        if (expr.indexOf(' ') < 0) return parseInt(expr, vars);
+
+        // Tokenise by spaces, evaluate left-to-right
+        String[] toks = JerMux.split(expr, ' ');
+        if (toks.length == 0) return 0;
+
+        int acc = parseInt(toks[0], vars);
+        int i   = 1;
+        while (i < toks.length - 1) {
+            String op  = toks[i];
+            int    rhs = parseInt(toks[i + 1], vars);
+            if      (op.equals("+")) acc += rhs;
+            else if (op.equals("-")) acc -= rhs;
+            else if (op.equals("*")) acc *= rhs;
+            else if (op.equals("/")) { if (rhs != 0) acc /= rhs; }
+            else if (op.equals("%")) { if (rhs != 0) acc %= rhs; }
+            i += 2;
+        }
+        return acc;
+    }
+
+    /** Evaluate a string expression (for let x = "a" + b style) */
+    private String evalStrExpr(String expr, Hashtable vars) {
+        if (expr == null) return "";
+        expr = expr.trim();
+        // If it starts with quote, do string concat
+        if (expr.startsWith("\"")) {
+            // Try to find + operator outside quotes
+            boolean inQ = false;
+            int plusIdx = -1;
+            for (int i = 0; i < expr.length(); i++) {
+                char c = expr.charAt(i);
+                if (c == '"') inQ = !inQ;
+                if (!inQ && c == '+') { plusIdx = i; break; }
+            }
+            if (plusIdx > 0) {
+                String left  = expr.substring(0, plusIdx).trim();
+                String right = expr.substring(plusIdx + 1).trim();
+                String lVal  = left.startsWith("\"") ? stripQ2(left) : (String)vars.get(left);
+                String rVal  = right.startsWith("\"") ? stripQ2(right) : (String)vars.get(right);
+                if (lVal == null) lVal = "";
+                if (rVal == null) rVal = "";
+                return lVal + rVal;
+            }
+            return stripQ2(expr);
+        }
+        // Numeric expression
+        return String.valueOf(evalExpr(expr, vars));
+    }
+
+    private String stripQ2(String s) {
+        if (s.startsWith("\"") && s.endsWith("\"") && s.length() >= 2)
+            return s.substring(1, s.length() - 1);
+        return s;
+    }
+
+    /** Simple HTTP GET returning response body as string */
+    private String httpGetStr(String url) {
+        javax.microedition.io.HttpConnection conn = null;
+        java.io.InputStream in = null;
+        try {
+            conn = (javax.microedition.io.HttpConnection)
+                javax.microedition.io.Connector.open(url);
+            conn.setRequestMethod(javax.microedition.io.HttpConnection.GET);
+            conn.setRequestProperty("User-Agent", "JerMux/1.4");
+            int code = conn.getResponseCode();
+            if (code != 200) return "ERR:HTTP " + code;
+            in = conn.openInputStream();
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[256]; int n;
+            while ((n = in.read(buf)) != -1) baos.write(buf, 0, n);
+            return new String(baos.toByteArray(), "UTF-8").trim();
+        } catch (Exception e) {
+            return "ERR:" + e.getMessage();
+        } finally {
+            try { if (in   != null) in.close();   } catch (Exception e) {}
+            try { if (conn != null) conn.close(); } catch (Exception e) {}
+        }
+    }
+
+    // ---- Integer trig (result * 1000) --------------------------------
+    // Pre-computed sin table for 0..90 degrees (scaled *1000)
+    private static final int[] SIN_TABLE = {
+        0,17,35,52,70,87,105,122,139,156,
+        174,191,208,225,242,259,276,292,309,326,
+        342,358,375,391,407,423,438,454,469,485,
+        500,515,530,545,559,574,588,602,616,629,
+        643,656,669,682,695,707,719,731,743,755,
+        766,777,788,799,809,819,829,839,848,857,
+        866,875,883,891,899,906,914,921,927,934,
+        940,946,951,956,961,966,970,974,978,982,
+        985,988,990,993,995,996,998,999,999,1000,1000
+    };
+
+    private static int sinInt(int deg) {
+        deg = ((deg % 360) + 360) % 360;
+        if (deg <= 90)  return SIN_TABLE[deg];
+        if (deg <= 180) return SIN_TABLE[180 - deg];
+        if (deg <= 270) return -SIN_TABLE[deg - 180];
+        return -SIN_TABLE[360 - deg];
+    }
+
+    private static int cosInt(int deg) { return sinInt(deg + 90); }
+
+    private static int atan2Int(int y, int x) {
+        // Approximate atan2 in degrees using integer math
+        if (x == 0 && y == 0) return 0;
+        if (x == 0) return y > 0 ? 90 : -90;
+        // Use ratio, clamp to avoid large numbers
+        int ratio = (y * 1000) / (x == 0 ? 1 : x);
+        // Simple linear approx: atan(ratio/1000) ≈ ratio * 57 / 1000
+        int deg = (ratio * 57) / 1000;
+        if (x < 0) deg = y >= 0 ? deg + 180 : deg - 180;
+        return deg;
     }
 
     // ==========================================================
