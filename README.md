@@ -2,11 +2,8 @@
 # JER MUX v1.3
 
 **A retro terminal emulator + powerful scripting environment for old Java feature phones (J2ME / MIDP 2.0 / CLDC 1.1)**
-
 Turn your Nokia, Sony Ericsson, Motorola, or Samsung feature phone into a programmable mini-computer with shell, graphics, file system, and internet access.
 
-![JER MUX Terminal](https://via.placeholder.com/800x400/001100/00FF00?text=JER+ MUX+Terminal+Screenshot)  
-*(Add real screenshots here later)*
 
 ## ✨ Features
 
