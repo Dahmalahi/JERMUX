@@ -100,7 +100,7 @@ class AITerminal {
             String url = proxy + urlEncode(question);
             HttpConnection conn = (HttpConnection) Connector.open(url);
             conn.setRequestMethod(HttpConnection.GET);
-            conn.setRequestProperty("User-Agent", "JerMux/1.4");
+            conn.setRequestProperty("User-Agent", "JerMux/1.5");
             int code = conn.getResponseCode();
             if (code == 200) {
                 InputStream in = conn.openInputStream();
@@ -495,7 +495,7 @@ class JSR75Storage {
 }
 
 // ============================================================
-// JermerCanvas - Graphical canvas for JERMER v1.3
+// JermerCanvas - Graphical canvas for JERMER v1.5
 // Full pixel-buffer canvas for Nokia S40 / MIDP 2.0
 // ============================================================
 class JermerCanvas extends Canvas {
@@ -609,9 +609,18 @@ class JermerCanvas extends Canvas {
     private int     width, height;
     private int     currentColor = 0x00FF00;  // default green
     private int     bgColor      = 0x000000;  // default black
-    private int     lastKey      = -1;
+    private int     lastKey      = 0;   // 0 = no key pressed (was -1 = KEY_UP, caused spurious input)
     private boolean keyReady     = false;
     private Object  mux;  // JerMux reference (typed as Object to avoid circular)
+
+    // ---- v1.5 Game Engine reference --------------------------
+    private JerMuxGameEngine gameEngine;
+
+    // ---- v1.5 Timer support ----------------------------------
+    // Timers: id -> fire-time in ms (index 0..9)
+    private static final int MAX_TIMERS = 10;
+    private long[]    timerFireAt = new long[MAX_TIMERS];
+    private boolean[] timerActive = new boolean[MAX_TIMERS];
 
     // --------------------------------------------------------
     // Constructor
@@ -639,10 +648,52 @@ class JermerCanvas extends Canvas {
     // --------------------------------------------------------
     // Keyboard
     // --------------------------------------------------------
+    /** Set game engine reference — enables v1.5 native input routing */
+    public void setGameEngine(JerMuxGameEngine engine) {
+        this.gameEngine = engine;
+    }
+
     protected synchronized void keyPressed(int keyCode) {
         lastKey  = keyCode;
         keyReady = true;
+        if (gameEngine != null) gameEngine.onKeyEvent(keyCode, true);
         notifyAll();
+    }
+
+    protected synchronized void keyReleased(int keyCode) {
+        if (gameEngine != null) gameEngine.onKeyEvent(keyCode, false);
+    }
+
+    // MIDP 2.0 pointer events (touch/stylus)
+    protected void pointerPressed(int x, int y) {
+        if (gameEngine != null) gameEngine.onPointerEvent(x, y, true);
+    }
+
+    protected void pointerDragged(int x, int y) {
+        if (gameEngine != null) gameEngine.onPointerEvent(x, y, false);
+    }
+
+    protected void pointerReleased(int x, int y) {
+        if (gameEngine != null) gameEngine.onPointerEvent(x, y, false);
+    }
+
+    // ---- Timer support (v1.4 ontimer / v1.5 game ticks) -----
+
+    /** Set timer id to fire after delayMs milliseconds */
+    public void setTimer(int id, int delayMs) {
+        if (id < 0 || id >= MAX_TIMERS) return;
+        timerFireAt[id] = System.currentTimeMillis() + delayMs;
+        timerActive[id] = true;
+    }
+
+    /** Returns true (and resets) if timer id has fired */
+    public boolean isTimerFired(int id) {
+        if (id < 0 || id >= MAX_TIMERS || !timerActive[id]) return false;
+        if (System.currentTimeMillis() >= timerFireAt[id]) {
+            timerActive[id] = false;
+            return true;
+        }
+        return false;
     }
 
     // --------------------------------------------------------
@@ -800,7 +851,7 @@ class JermerCanvas extends Canvas {
     // --------------------------------------------------------
     public int getkey() {
         int k = lastKey;
-        lastKey  = -1;
+        lastKey  = 0;
         keyReady = false;
         return k;
     }
@@ -811,7 +862,7 @@ class JermerCanvas extends Canvas {
             try { wait(500); } catch (InterruptedException e) { break; }
         }
         int k = lastKey;
-        lastKey  = -1;
+        lastKey  = 0;
         keyReady = false;
         return k;
     }
@@ -883,12 +934,61 @@ class JermerCanvas extends Canvas {
     }
 
     // --------------------------------------------------------
-    // drawImage helper (future extension placeholder)
+    // drawImage — real ARGB blit (replaces the old opaque-only placeholder)
     // --------------------------------------------------------
+    /**
+     * Backward-compatible opaque blit (kept for any existing callers that
+     * built plain RGB buffers with no transparency in mind).
+     */
     public void drawImageRGB(int[] rgb, int srcW, int srcH, int dx, int dy) {
-        for (int row = 0; row < srcH; row++)
-            for (int col = 0; col < srcW; col++)
-                setPixel(dx + col, dy + row, rgb[row * srcW + col]);
+        drawImageRGB(rgb, srcW, srcH, dx, dy, false, 255);
+    }
+
+    /**
+     * Blit a decoded ARGB pixel buffer (as returned by
+     * ImageAssetJ2ME.getFrameRGB()) into the pixel-buffer canvas, honoring
+     * per-pixel alpha (fully transparent pixels are skipped, partially
+     * transparent ones are alpha-blended against whatever is already on
+     * screen) plus an optional horizontal flip and a whole-sprite alpha
+     * multiplier (0-255, sprite.alpha).
+     */
+    public void drawImageRGB(int[] rgb, int srcW, int srcH, int dx, int dy,
+                              boolean flipH, int spriteAlpha) {
+        if (rgb == null) return;
+        if (spriteAlpha < 0) spriteAlpha = 0;
+        if (spriteAlpha > 255) spriteAlpha = 255;
+
+        for (int row = 0; row < srcH; row++) {
+            int py = dy + row;
+            if (py < 0 || py >= height) continue;
+            int rowBase = row * srcW;
+            for (int col = 0; col < srcW; col++) {
+                int px = rgb[rowBase + col];
+                int a = (px >>> 24) & 0xFF;
+                if (a == 0) continue; // fully transparent source pixel
+
+                int pxOut = flipH ? (dx + srcW - 1 - col) : (dx + col);
+                if (pxOut < 0 || pxOut >= width) continue;
+
+                if (spriteAlpha < 255) a = (a * spriteAlpha) / 255;
+                if (a <= 0) continue;
+
+                int idx = py * width + pxOut;
+                if (a >= 255) {
+                    pixels[idx] = 0xFF000000 | (px & 0xFFFFFF);
+                } else {
+                    int bg = pixels[idx];
+                    int nr = alphaBlend((px >> 16) & 0xFF, (bg >> 16) & 0xFF, a);
+                    int ng = alphaBlend((px >> 8)  & 0xFF, (bg >> 8)  & 0xFF, a);
+                    int nb = alphaBlend( px        & 0xFF,  bg        & 0xFF, a);
+                    pixels[idx] = 0xFF000000 | (nr << 16) | (ng << 8) | nb;
+                }
+            }
+        }
+    }
+
+    private static int alphaBlend(int fg, int bg, int a) {
+        return (fg * a + bg * (255 - a)) / 255;
     }
 
     // --------------------------------------------------------
@@ -935,10 +1035,197 @@ class JermerCanvas extends Canvas {
     }
 
     // --------------------------------------------------------
+    // v1.6 Extended drawing methods
+    // --------------------------------------------------------
+
+    /** Draw a single pixel using currentColor */
+    public void drawPixelC(int x, int y) {
+        setPixel(x, y, currentColor);
+    }
+
+    /** Filled circle alias using currentColor */
+    public void fillCircleC(int cx, int cy, int r) {
+        fillCircle(cx, cy, r, currentColor);
+    }
+
+    /** Set alpha (0=transparent, 255=opaque) — stored for future blending */
+    private int currentAlpha = 255;
+    public void setAlpha(int alpha) {
+        currentAlpha = (alpha < 0) ? 0 : (alpha > 255) ? 255 : alpha;
+    }
+
+    /** Set line width hint (best-effort; draws thicker lines via offsets) */
+    private int lineWidthHint = 1;
+    public void setLineWidth(int w) {
+        lineWidthHint = (w < 1) ? 1 : (w > 8) ? 8 : w;
+    }
+
+    /** setVisible — v1.6 alias for setCanvasVisible */
+    public void setVisible(boolean on) {
+        setCanvasVisible(on);
+    }
+
+    /** flashScreen — white flash overlay effect */
+    public void flashScreen(int durationMs) {
+        int prev = currentColor;
+        setColor(255, 255, 255);
+        fillRect(0, 0, width, height, currentColor);
+        refresh();
+        try { Thread.sleep(Math.min(durationMs, 300)); } catch (Exception e) {}
+        setColor((prev >> 16) & 0xFF, (prev >> 8) & 0xFF, prev & 0xFF);
+        clearScreen();
+    }
+
+    /** flashColor — colored flash effect */
+    public void flashColor(int r, int g, int b, int durationMs) {
+        int prev = currentColor;
+        setColor(r, g, b);
+        fillRect(0, 0, width, height, currentColor);
+        refresh();
+        try { Thread.sleep(Math.min(durationMs, 300)); } catch (Exception e) {}
+        setColor((prev >> 16) & 0xFF, (prev >> 8) & 0xFF, prev & 0xFF);
+        clearScreen();
+    }
+
+    // --------------------------------------------------------
     // String version info
     // --------------------------------------------------------
     public String toString() {
         return "JermerCanvas " + width + "x" + height +
-               " [" + (pixels.length * 4 / 1024) + " KB]";
+               " [" + (pixels.length * 4 / 1024) + " KB] v2.0";
+    }
+
+    // --------------------------------------------------------
+    // v1.6.1 stub methods — called by JermerCompiler v1.6.1
+    // These provide API compatibility; implementations are
+    // graceful no-ops or simple inline versions where possible.
+    // --------------------------------------------------------
+
+    /**
+     * setTitle — no-op on JermerCanvas (raw pixel buffer has no title bar).
+     * Accepted for Alchemy OS compatibility (systitle keyword).
+     */
+    public void setTitle(String title) {
+        // No window title API in J2ME Canvas. Intentional no-op.
+    }
+
+    /**
+     * waitForKey — blocking key read alias (same as waitkey).
+     * Added for Alchemy OS canvas.read_key() compatibility.
+     */
+    public synchronized int waitForKey() {
+        return waitkey();
+    }
+
+    /**
+     * getStringWidth — pixel width of text using the 5x7 bitmap font.
+     * Each character is 5px wide + 1px spacing = 6px per char.
+     */
+    public int getStringWidth(String text, int fontHint) {
+        if (text == null) return 0;
+        return text.length() * 6;
+    }
+
+    /**
+     * getFontHeight — height of the 5x7 bitmap font.
+     * Returns 7 for all fontHint values (only one font available).
+     */
+    public int getFontHeight(int fontHint) {
+        return 7;
+    }
+
+    /**
+     * setFont — no-op. JermerCanvas uses a fixed 5x7 bitmap font.
+     * Accepted for Alchemy OS font.eh / fontstyle compatibility.
+     */
+    public void setFont(int face, int style, int size) {
+        // Single bitmap font; no runtime font switching available.
+    }
+
+    /**
+     * drawImage — draw a pre-loaded RGB pixel buffer at (dx, dy).
+     * This overload accepts a path string; actual loading is handled
+     * externally (e.g. by VirtualFS image loader). If the path has not
+     * been resolved to an int[] buffer, this is a no-op.
+     */
+    public void drawImage(String pathOrHandle, int dx, int dy) {
+        // Image loading from VFS is handled by JerMux; this is a safe no-op
+        // when called directly with an unresolved path string.
+    }
+
+    /**
+     * drawRoundRect — rounded rectangle outline.
+     * Degrades to a standard rectangle (arcw/arch ignored on this canvas).
+     */
+    public void drawRoundRect(int x, int y, int w, int h, int arcW, int arcH) {
+        drawRectC(x, y, w, h);
+    }
+
+    /**
+     * fillRoundRect — filled rounded rectangle.
+     * Degrades to a standard filled rectangle (arcw/arch ignored).
+     */
+    public void fillRoundRect(int x, int y, int w, int h, int arcW, int arcH) {
+        fillRectC(x, y, w, h);
+    }
+
+    /**
+     * showMsgBox — draw an inline message dialog on the canvas and wait for a key.
+     * Renders a simple box with title + message text using the bitmap font.
+     */
+    public void showMsgBox(String title, String text) {
+        int bx = 10, by = height/2 - 20, bw = width - 20, bh = 40;
+        fillRect(bx, by, bw, bh, 0x222222);
+        drawRect(bx, by, bw, bh, 0xFFFFFF);
+        drawText(bx + 4, by + 4,  title != null ? title : "", 0xFFFF00);
+        drawText(bx + 4, by + 14, text  != null ? text  : "", 0xFFFFFF);
+        drawText(bx + 4, by + 28, "Press any key",            0x888888);
+        refresh();
+        waitkey();
+    }
+
+    /**
+     * showListBox — inline list selection UI on the canvas.
+     * Navigate with up/down (game-mapped -1/-2), confirm with fire (-5), # (35), or 0 (48).
+     * Returns the 0-based index of the selected item.
+     */
+    public int showListBox(String[] items) {
+        if (items == null || items.length == 0) return 0;
+        int sel = 0;
+        boolean done = false;
+        while (!done) {
+            fillRect(0, 0, width, height, 0x111111);
+            drawText(2, 2, "Select:", 0xFFFF00);
+            for (int i = 0; i < items.length; i++) {
+                int ly    = 12 + i * 10;
+                int textC = (i == sel) ? 0x000000 : 0xCCCCCC;
+                int bgC   = (i == sel) ? 0x0088FF : 0x111111;
+                fillRect(2, ly - 1, width - 4, 9, bgC);
+                drawText(4, ly, items[i] != null ? items[i] : "", textC);
+            }
+            refresh();
+            int k = waitkey();
+            if      (k == -1 || k == -3) { if (sel > 0) sel--; }
+            else if (k == -2 || k == -4) { if (sel < items.length - 1) sel++; }
+            else if (k == -5 || k == 35 || k == 53 || k == 48) done = true;
+        }
+        return sel;
+    }
+
+    /**
+     * showEditBox — inline text input prompt.
+     * On J2ME feature phones without a MIDP TextBox available here,
+     * returns the defaultValue immediately. A full implementation would
+     * push a TextBox to the Display from JerMux.
+     */
+    public String showEditBox(String prompt, String defaultValue) {
+        // Simple canvas prompt display
+        fillRect(10, height/2 - 15, width - 20, 30, 0x222222);
+        drawRect(10, height/2 - 15, width - 20, 30, 0xFFFFFF);
+        drawText(14, height/2 - 12, prompt       != null ? prompt       : "", 0xFFFF00);
+        drawText(14, height/2 - 2,  defaultValue != null ? defaultValue : "", 0xFFFFFF);
+        refresh();
+        // Returns default immediately — TextBox input would require Display switch
+        return defaultValue != null ? defaultValue : "";
     }
 }

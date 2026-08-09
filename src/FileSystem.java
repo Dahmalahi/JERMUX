@@ -40,31 +40,55 @@ public class FileSystem {
         }
     }
 
-    /** List all storage roots, returns full file:/// URLs - TFCard prioritized */
+    /** List all storage roots, returns full file:/// URLs — removable media prioritized */
     public String[] listRoots() {
         try {
             Enumeration e = FileSystemRegistry.listRoots();
             Vector v = new Vector();
-            boolean hasTFCard = false;
-            
+            int insertPos = 0; // removable entries go to front
+
             while (e.hasMoreElements()) {
                 String root = (String) e.nextElement();
                 if (!root.startsWith("file:")) root = "file:///" + root;
-                
-                // Prioritize TFCard
-                if (root.indexOf("TFCard") >= 0 || root.indexOf("tfcard") >= 0) {
-                    v.insertElementAt(root, 0);
-                    hasTFCard = true;
+                if (!root.endsWith("/")) root += "/";
+
+                // Deduplicate case-insensitively
+                boolean dup = false;
+                for (int k = 0; k < v.size(); k++) {
+                    if (((String) v.elementAt(k)).equalsIgnoreCase(root)) {
+                        dup = true; break;
+                    }
+                }
+                if (dup) continue;
+
+                // Prioritise removable / external media to the front
+                String lo = root.toLowerCase();
+                boolean isRemovable =
+                    lo.indexOf("tfcard")   >= 0 || lo.indexOf("tf card")  >= 0 ||
+                    lo.indexOf("microsd")  >= 0 || lo.indexOf("micro sd") >= 0 ||
+                    lo.indexOf("sdcard")   >= 0 || lo.indexOf("sd card")  >= 0 ||
+                    lo.indexOf("external") >= 0 || lo.indexOf("removable")>= 0 ||
+                    lo.indexOf("card")     >= 0 || lo.indexOf("memorystick")>=0 ||
+                    lo.equals("file:///e:/") || lo.equals("file:///f:/") ||
+                    lo.equals("file:///g:/") || lo.equals("file:///d:/");
+
+                if (isRemovable) {
+                    v.insertElementAt(root, insertPos);
+                    insertPos++;
                 } else {
                     v.addElement(root);
                 }
             }
-            
-            // If no TFCard found in registry, add it anyway (may still work)
-            if (!hasTFCard) {
-                v.insertElementAt(TFCARD_ROOT, 0);
+
+            // Ensure TFCard is always present as first attempt
+            boolean hasTF = false;
+            for (int k = 0; k < v.size(); k++) {
+                if (((String) v.elementAt(k)).toLowerCase().indexOf("tfcard") >= 0) {
+                    hasTF = true; break;
+                }
             }
-            
+            if (!hasTF) v.insertElementAt(TFCARD_ROOT, 0);
+
             String[] result = new String[v.size()];
             for (int i = 0; i < v.size(); i++) result[i] = (String) v.elementAt(i);
             return result;
@@ -197,16 +221,36 @@ public class FileSystem {
 
     private String[] getFallbackRoots() {
         return new String[]{
-            "file:///TFCard/",        // Primary target
-            "file:///tfcard/",        // Lowercase variant
-            "file:///SDCard/",        // Common alternative
-            "file:///Memory card/",   // Nokia/Samsung
-            "file:///E:/",            // Nokia E: drive
-            "file:///Card/",          // Generic
-            "file:///Phone memory/",  // Internal storage
-            "file:///C:/",            // Phone C: drive
-            "file:///root1/",         // Generic roots
-            "file:///a/", "file:///b/"
+            // TF / Micro-SD (MTK, itel, Tecno, Infinix, generic Chinese phones)
+            "file:///TFCard/",        "file:///TF Card/",
+            "file:///tfcard/",        "file:///tf_card/",
+            "file:///MicroSD/",       "file:///Micro SD/",
+            "file:///microsd/",       "file:///micro sd/",
+            // Standard SD card names
+            "file:///SDCard/",        "file:///SD Card/",
+            "file:///sdcard/",        "file:///sd card/",
+            "file:///Memory card/",   "file:///MemoryCard/",
+            "file:///memory card/",
+            "file:///ExternalMemory/","file:///externalmemory/",
+            "file:///External/",      "file:///external/",
+            "file:///Removable/",     "file:///removable/",
+            "file:///storage/sdcard1/","file:///storage/external_sd/",
+            "file:///Card/",          "file:///card/",
+            // Sony Ericsson
+            "file:///MemoryStick/",   "file:///Memory Stick/",
+            // Nokia / Symbian drive letters (E=card, F=card, D=mass storage, C=internal)
+            "file:///E:/",  "file:///F:/",  "file:///G:/",  "file:///D:/",
+            // Phone internal memory
+            "file:///Phone memory/",  "file:///Phone Memory/",
+            "file:///phone memory/",
+            "file:///Internal/",      "file:///InternalMemory/",
+            "file:///Phone/",         "file:///phone/",
+            "file:///storage/sdcard0/","file:///storage/emulated/0/",
+            // C: and B: (small internal phone drives)
+            "file:///C:/", "file:///B:/",
+            // Single-letter / linux-java stacks
+            "file:///a/",  "file:///b/",
+            "file:///root/","file:///data/",
         };
     }
 
@@ -218,7 +262,7 @@ public class FileSystem {
         if (endsAny(lo, new String[]{".mp3",".aac",".wav",".amr",".m4a",".ogg"}))       return "audio";
         if (endsAny(lo, new String[]{".mp4",".3gp",".avi",".mov",".mkv",".wmv"}))       return "video";
         if (endsAny(lo, new String[]{".jar",".jad"}))                                    return "midlet";
-        if (endsAny(lo, new String[]{".java",".xml",".json",".html",".htm",".css",".js",".py",".c",".cpp",".h"})) return "code";
+        if (endsAny(lo, new String[]{".java",".xml",".json",".html",".htm",".css",".js",".py",".c",".cpp",".h",".eh",".jerm",".jbc"})) return "code";
         if (lo.endsWith(".pdf"))                                                           return "pdf";
         if (endsAny(lo, new String[]{".zip",".rar",".gz",".tar",".7z"}))                 return "archive";
         if (lo.endsWith(".vcf"))  return "contact";

@@ -4,7 +4,7 @@ import java.io.*;
 import java.util.*;
 
 /**
- * PackageManager v1.4
+ * PackageManager v1.5
  * - Reads repo.json format with "packages" array
  * - .jerm files saved to /home/user/ AND compiled to /bin/
  * - Direct URL from repo JSON
@@ -299,6 +299,9 @@ public class PackageManager {
             }
         }
 
+        // ---- Extract lib/ entries to ALL writable JSR-75 storages ----
+        vfs.extractLibsToStorage(entries);
+
         vfs.saveToRMS();
     }
 
@@ -497,7 +500,7 @@ public class PackageManager {
             // Compatibility check
             if (!checkJermerCompat(meta.jermerVersion)) {
                 log("pkg off: ERR requires JERMER " + meta.jermerVersion
-                    + " but current is 1.4");
+                    + " but current is 1.5");
                 return;
             }
 
@@ -527,8 +530,46 @@ public class PackageManager {
     }
 
     // ================================================================
-    // Remove
+    // Custom install path
     // ================================================================
+
+    /**
+     * Set a user-specified install path.
+     * Example: pkg path file:///MyFolder/
+     * Triggers VFS re-probe so new root is immediately used.
+     */
+    public String setInstallPath(String path) {
+        VirtualFS vfs = app.getVFS();
+        vfs.setCustomInstallPath(path);
+        String[] roots = vfs.getAllWritableRoots();
+        StringBuffer sb = new StringBuffer("Install path set: ").append(path).append('\n');
+        sb.append("Active writable roots (").append(roots.length).append("):\n");
+        for (int i = 0; i < roots.length; i++)
+            sb.append("  ").append(i+1).append(". ").append(roots[i]).append('\n');
+        return sb.toString().trim();
+    }
+
+    /**
+     * List all writable storage roots currently known to VFS.
+     */
+    public String listInstallRoots() {
+        VirtualFS vfs = app.getVFS();
+        String[] roots = vfs.getAllWritableRoots();
+        if (roots.length == 0) return "No writable storage roots found.";
+        StringBuffer sb = new StringBuffer("Writable storage roots:\n");
+        for (int i = 0; i < roots.length; i++) {
+            sb.append("  ").append(i+1).append(". ").append(roots[i]);
+            String primary = vfs.getRoot();
+            if (primary != null && roots[i] != null
+                    && primary.startsWith(roots[i]))
+                sb.append("  [primary]");
+            sb.append('\n');
+        }
+        sb.append("Custom path: ");
+        String cp = AppStorage.loadSetting("custom_install_root");
+        sb.append(cp != null ? cp : "(none)");
+        return sb.toString().trim();
+    }
 
     public boolean remove(String name) {
         try {
@@ -904,7 +945,7 @@ public class PackageManager {
             String[] req = JerMux.split(required, '.');
             int reqMaj = Integer.parseInt(req[0]);
             int reqMin = req.length > 1 ? Integer.parseInt(req[1]) : 0;
-            // Current: 1.4
+            // Current: 1.5
             int curMaj = 1, curMin = 4;
             return (curMaj > reqMaj) ||
                    (curMaj == reqMaj && curMin >= reqMin);
